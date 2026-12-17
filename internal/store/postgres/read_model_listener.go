@@ -1,3 +1,5 @@
+// Modified for the O10.1-fix.1 community build to reset retry delays after a healthy session.
+
 package postgres
 
 import (
@@ -209,10 +211,11 @@ func (l *ReadModelChangeListener) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		err := l.listenAndConsume(ctx)
+		readyAt, err := l.listenAndConsume(ctx)
 		if ctx.Err() != nil {
 			return
 		}
+		backoff = listenerRetryDelay(backoff, readyAt, time.Now())
 		l.log.Warn("read model change listener disconnected; reconnecting",
 			zap.Error(err), zap.Duration("backoff", backoff))
 		if !sleepCtx(ctx, backoff) {
@@ -225,23 +228,32 @@ func (l *ReadModelChangeListener) Run(ctx context.Context) {
 	}
 }
 
-func (l *ReadModelChangeListener) listenAndConsume(ctx context.Context) error {
+// Only consecutive failed or unstable sessions should accumulate backoff.
+func listenerRetryDelay(current time.Duration, readyAt, now time.Time) time.Duration {
+	if !readyAt.IsZero() && now.Sub(readyAt) >= time.Minute {
+		return channelListenerInitialBackoff
+	}
+	return current
+}
+
+func (l *ReadModelChangeListener) listenAndConsume(ctx context.Context) (time.Time, error) {
 	conn, err := connectPostgresAdmitted(ctx, l.dsn)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer conn.Close(context.Background())
 
 	if _, err := conn.Exec(ctx, "LISTEN "+readModelChangeNotifyChannel); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	l.flush("listen_ready")
+	readyAt := time.Now()
 	l.log.Info("read model change listener ready", zap.String("notify_channel", readModelChangeNotifyChannel))
 
 	for {
 		notification, err := conn.WaitForNotification(ctx)
 		if err != nil {
-			return err
+			return readyAt, err
 		}
 		if notification == nil {
 			continue

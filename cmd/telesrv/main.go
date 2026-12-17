@@ -1,3 +1,5 @@
+// Modified for the O10.1-fix.1 community build to log the active storage backend at readiness.
+
 // Command telesrv 是基于 gotd/td 的 Telegram-like server（第一兼容目标：Telegram Desktop）。
 package main
 
@@ -2053,7 +2055,7 @@ func run(logger *zap.Logger) error {
 				zap.Int("pid", os.Getpid()),
 				zap.String("git_commit", buildMeta.Commit),
 				zap.Uint("schema_version", migrationStatus.Version),
-				zap.String("blob_backend", "localfs"),
+				zap.String("blob_backend", blobBackend.Name()),
 			)
 		},
 	})

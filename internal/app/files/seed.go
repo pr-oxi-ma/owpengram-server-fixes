@@ -1,3 +1,5 @@
+// Modified for the O10.1-fix.1 community build to batch thumbnail checks and recognize the bundled Freeze emoji.
+
 package files
 
 import (
@@ -20,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/seed/freeze"
 )
 
 // 本文件实现从外部导出的 reaction / sticker 资源目录导入媒体种子：
@@ -1110,6 +1113,22 @@ func (s *Service) documentsNeedSeedRepair(ctx context.Context, ids []int64) (boo
 	if err != nil {
 		return false, err
 	}
+	// Fetch cached thumbnail metadata in one round trip, as WarmCaches does.
+	var keys []string
+	for _, doc := range docs {
+		for _, thumb := range doc.Thumbs {
+			if thumb.Kind == domain.PhotoSizeKindCached && len(thumb.Bytes) > 0 {
+				keys = append(keys, fmt.Sprintf("doc:%d:%s", doc.ID, thumb.Type))
+			}
+		}
+	}
+	var blobs map[string]domain.FileBlob
+	if len(keys) != 0 {
+		blobs, err = s.media.GetFileBlobs(ctx, keys)
+		if err != nil {
+			return false, err
+		}
+	}
 	for _, doc := range docs {
 		// A .tgs document with no documentAttributeSticker was seeded before
 		// withSeedStickerAttribute existed -- see that function's doc comment
@@ -1118,7 +1137,10 @@ func (s *Service) documentsNeedSeedRepair(ctx context.Context, ids []int64) (boo
 		// unable to recognize these as animated stickers at all. Re-seeding
 		// recomputes doc.Attributes through withSeedStickerAttribute, which
 		// is what actually repairs it.
-		if doc.MimeType == stickerMaterialMimeTGS && (!doc.IsSticker() || !documentHasImageSize(doc)) {
+		// SeedFreezeEmoji creates a custom emoji without a sticker attribute.
+		// It is bundled separately and cannot be repaired by importing sticker sets.
+		isFreeze := doc.ID == freeze.DocumentID && doc.IsCustomEmoji()
+		if doc.MimeType == stickerMaterialMimeTGS && ((!doc.IsSticker() && !isFreeze) || !documentHasImageSize(doc)) {
 			return true, nil
 		}
 		for _, thumb := range doc.Thumbs {
@@ -1126,10 +1148,7 @@ func (s *Service) documentsNeedSeedRepair(ctx context.Context, ids []int64) (boo
 				return true, nil
 			}
 			if thumb.Kind == domain.PhotoSizeKindCached && len(thumb.Bytes) > 0 {
-				blob, ok, err := s.media.GetFileBlob(ctx, fmt.Sprintf("doc:%d:%s", doc.ID, thumb.Type))
-				if err != nil {
-					return false, err
-				}
+				blob, ok := blobs[fmt.Sprintf("doc:%d:%s", doc.ID, thumb.Type)]
 				if !ok {
 					return true, nil
 				}

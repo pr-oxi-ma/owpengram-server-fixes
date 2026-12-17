@@ -1,3 +1,5 @@
+// Modified for the O10.1-fix.1 community build to load S3 bytes on demand.
+
 package files
 
 import (
@@ -126,6 +128,12 @@ func (s *Service) warmBlobBytes(ctx context.Context, blob domain.FileBlob) (bool
 		// Warmup is a pure optimization; a blob left on a backend that's no
 		// longer configured just stays uncached here -- GetFile's own
 		// backendFor call surfaces the real error if it's ever requested.
+		return false, nil
+	}
+	// GetFile fills the byte cache on demand. Avoid hundreds of serial S3
+	// downloads before the listener is ready, including legacy rows whose
+	// empty backend resolves to the active S3 store.
+	if backend.Name() == string(domain.MediaBackendS3) {
 		return false, nil
 	}
 	data, total, err := backend.GetRange(ctx, blob.ObjectKey, 0, blobBytesCacheMaxEntryBytes+1)
